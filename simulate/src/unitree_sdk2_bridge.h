@@ -149,6 +149,7 @@ protected:
 };
 
 template <typename LowCmd_t, typename LowState_t>
+// 类RobotBridge继承类UnitreeSDK2BridgeBase
 class RobotBridge : public UnitreeSDK2BridgeBase
 {
 using HighState_t = unitree::robot::go2::publisher::SportModeState;
@@ -164,9 +165,10 @@ public:
         wireless_controller = std::make_unique<WirelessController_t>();
         wireless_controller->joystick = joystick;
     }
-
+    // 在RobotBridge下写了start函数，其就是main.cpp的interface->start()
     void start()
     {
+        // 创建线程并一直执行当前类下的run函数，频率为1000hz
         thread_ = std::make_shared<unitree::common::RecurrentThread>(
             "unitree_bridge", UT_CPU_ID_NONE, 1000, [this]() { this->run(); });
     }
@@ -174,9 +176,11 @@ public:
     virtual void run()
     {
         if(!mj_data_) return;
+        // 如果从外部获得了手柄数据，就调用update()
         if(lowstate->joystick) { lowstate->joystick->update(); }
         // lowcmd
         {
+            // 上锁，从订阅到的lowcmd数据赋值给mujoco包括位置速度力矩
             std::lock_guard<std::mutex> lock(lowcmd->mutex_);
             for(int i(0); i<num_motor_; i++) {
                 auto & m = lowcmd->msg_.motor_cmd()[i];
@@ -187,6 +191,7 @@ public:
         }
 
         // lowstate
+        // 将仿真的数据赋值给lowstate然后将消息发布出去包括imu数据，位置，速度，力矩
         if(lowstate->trylock()) {
             for(int i(0); i<num_motor_; i++) {
                 lowstate->msg_.motor_state()[i].q() = mj_data_->sensordata[i];
@@ -223,9 +228,11 @@ public:
             }
             
             lowstate->msg_.tick() = std::round(mj_data_->time / 1e-3);
+            // lowstate发布
             lowstate->unlockAndPublish();
         }
         // highstate
+        // 其他的一些数据也发布出去
         if(highstate->trylock()) {
             if(frame_pos_adr_ >= 0) {
                 highstate->msg_.position()[0] = mj_data_->sensordata[frame_pos_adr_ + 0];
@@ -255,7 +262,7 @@ private:
 };
 
 using Go2Bridge = RobotBridge<unitree::robot::go2::subscription::LowCmd, unitree::robot::go2::publisher::LowState>;
-
+// 类G1Bridge继承类RobotBridge
 class G1Bridge : public RobotBridge<unitree::robot::g1::subscription::LowCmd, unitree::robot::g1::publisher::LowState>
 {
 public:

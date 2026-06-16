@@ -583,10 +583,10 @@ void *UnitreeSdk2BridgeThread(void *arg)
     }
     usleep(500000);
   }
-
+  // 初始化宇树通信，用配置文件中的 domain_id 和网络接口（interface）初始化 DDS 通道，准备与机器人控制器或真实硬件通信
   unitree::robot::ChannelFactory::Instance()->Init(param::config.domain_id, param::config.interface);
 
-
+  // 定位机器人躯干，查找"torso_link"，找不到就找"base_link"
   int body_id = mj_name2id(m, mjOBJ_BODY, "torso_link");
   if (body_id < 0) {
     body_id = mj_name2id(m, mjOBJ_BODY, "base_link");
@@ -594,11 +594,14 @@ void *UnitreeSdk2BridgeThread(void *arg)
   param::config.band_attached_link = 6 * body_id;
   
   std::unique_ptr<UnitreeSDK2BridgeBase> interface = nullptr;
+  // 根据执行器的数量来区分机型，G1还是Go2
   if (m->nu > NUM_MOTOR_IDL_GO) {
     interface = std::make_unique<G1Bridge>(m, d);
   } else {
     interface = std::make_unique<Go2Bridge>(m, d);
   }
+  // 启动桥接，这个桥接一旦启动，内部会进入一个无限循环，持续执行桥接任务，直到程序被终止，后续的sleep(1)实际上不会执行
+  // 这里interface就是类G1Bridge而这个类是继承了RobotBridge，这个类又继承了类UnitreeSDK2BridgeBase，里面定义了start函数
   interface->start();
   
   while (true)
@@ -639,6 +642,7 @@ void user_key_cb(GLFWwindow* window, int key, int scancode, int act, int mods) {
 }
 
 // run event loop
+// 从main函数开始执行
 int main(int argc, char **argv)
 {
 
@@ -659,6 +663,7 @@ int main(int argc, char **argv)
   }
 
   // scan for libraries in the plugin directory to load additional plugins
+  // 调用 scanPluginLibraries() 扫描插件目录，加载附加功能
   scanPluginLibraries();
 
   mjvCamera cam;
@@ -682,10 +687,12 @@ int main(int argc, char **argv)
   auto sim = std::make_unique<mj::Simulate>(
     std::make_unique<mj::GlfwAdapter>(),
     &cam, &opt, &pert, /* is_passive = */ false);
-
+  // 启动两个线程
+  // 运行 UnitreeSdk2BridgeThread，负责与宇树机器人 SDK 通信，将仿真状态与真实机器人或控制算法对接
   std::thread unitree_thread(UnitreeSdk2BridgeThread, nullptr);
 
   // start physics thread
+  // 运行 PhysicsThread，在后台处理物理计算和场景加载
   std::thread physicsthreadhandle(&PhysicsThread, sim.get(), param::config.robot_scene.c_str());
   // start simulation UI loop (blocking call)
   glfwSetKeyCallback(static_cast<mj::GlfwAdapter*>(sim->platform_ui.get())->window_,user_key_cb);
