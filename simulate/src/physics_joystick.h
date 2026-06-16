@@ -19,9 +19,10 @@ public:
 		}
         max_value_ = 1 << (bits - 1);
 	}
-
+    // unitree_sdk2_bridge.h中调用这个update函数
     void update() override
     {
+        // 这个getState就是从底层中读/dev/input/js0数据，也就是手柄数据
         js_->getState();
         back(js_->button_[6]);
         start(js_->button_[7]);

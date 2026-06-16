@@ -28,6 +28,7 @@ public:
         }
         if(param::config.use_joystick == 1) {
             if(param::config.joystick_type == "xbox") {
+                // 可以看到joystick的类是XBoxJoystick
                 joystick = std::make_shared<XBoxJoystick>(param::config.joystick_device, param::config.joystick_bits);
             } else if(param::config.joystick_type == "switch") {
                 joystick  = std::make_shared<SwitchJoystick>(param::config.joystick_device, param::config.joystick_bits);
@@ -176,7 +177,7 @@ public:
     virtual void run()
     {
         if(!mj_data_) return;
-        // 如果从外部获得了手柄数据，就调用update()
+        // 如果从外部获得了手柄数据，就调用update()，joystick申明的类型是UnitreeJoystick*但实际指向的是XBoxJoystick
         if(lowstate->joystick) { lowstate->joystick->update(); }
         // lowcmd
         {
