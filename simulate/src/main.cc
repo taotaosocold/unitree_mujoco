@@ -325,31 +325,44 @@ namespace
   }
 
   // simulate in background thread (while rendering in main thread)
+  // 定义一个函数 PhysicsLoop，参数 sim 是 mj::Simulate 类型的引用。
+  // mj::Simulate 是 MuJoCo 官方示例中用于封装仿真状态、UI 和线程同步的类。该函数将在独立线程中运行，持续驱动物理计算
   void PhysicsLoop(mj::Simulate &sim)
   {
     // cpu-sim syncronization point
+    // 声明两个变量用于 CPU 时间与仿真时间的同步点，在进入循环前先初始化两个时间
+    // syncCPU是一个挂钟时间点，记录上一次同步时的 CPU 时钟时间,比如2026-06-18 15:30:00.000
+    // 我先申明一个点：这里设置物理时间的时间CPU和仿真时间的Sim并不是为了保证PD控制是1000hz的，1000hz只需要timestep就可以控制
+    // 这里设置这个是为了让屏幕上的机器人的动作和人眼看到的wall clock同步
     std::chrono::time_point<mj::Simulate::Clock> syncCPU;
+    // syncSim是仿真时间，记录上一次同步时的仿真时刻，单位是秒
     mjtNum syncSim = 0;
 
     // ChannelFactory::Instance()->Init(0);
     // UnitreeDds ud(d);
 
     // run until asked to exit
+    // 只要 sim.exitrequest 为 false 就继续运行
     while (!sim.exitrequest.load())
     {
+      // 检查是否请求了“拖放加载”新模型，droploadrequest 是原子标志，当用户将模型文件拖放到窗口上时被设为 true
       if (sim.droploadrequest.load())
       {
+        // sim.LoadMessage 可能用于在 UI 显示加载信息。LoadModel 负责解析模型文件（如 XML）并构建 mjModel，返回新模型指针 mnew
         sim.LoadMessage(sim.dropfilename);
         mjModel *mnew = LoadModel(sim.dropfilename, sim);
+        // 清除加载请求标志，避免重复处理
         sim.droploadrequest.store(false);
 
         mjData *dnew = nullptr;
         if (mnew)
+          // 若模型加载成功，则为其分配对应的数据结构 mjData
           dnew = mj_makeData(mnew);
         if (dnew)
         {
+          // 如果数据和模型都准备好，调用 sim.Load 将新模型和数据加载到仿真器中（可能涉及重新设置相机、初始化 UI 状态等）
           sim.Load(mnew, dnew, sim.dropfilename);
-
+          // 释放旧的模型和数据，避免内存泄漏
           mj_deleteData(d);
           mj_deleteModel(m);
 
@@ -367,9 +380,10 @@ namespace
           sim.LoadMessageClear();
         }
       }
-
+      // 检查是否有界面加载请求（例如通过菜单选择文件）
       if (sim.uiloadrequest.load())
       {
+        // 将请求计数减 1
         sim.uiloadrequest.fetch_sub(1);
         sim.LoadMessage(sim.filename);
         mjModel *mnew = LoadModel(sim.filename, sim);
@@ -400,10 +414,12 @@ namespace
 
       // sleep for 1 ms or yield, to let main thread run
       //  yield results in busy wait - which has better timing but kills battery life
+      // 如果仿真正在运行且设置了忙等待标志 (busywait)，则调用 yield() 让出 CPU 时间片，这有助于减少延迟但会消耗更多 CPU
       if (sim.run && sim.busywait)
       {
         std::this_thread::yield();
       }
+      // 否则睡眠 1 毫秒，让主线程有机会处理 UI 事件等。这段代码在获取锁之前执行，减少锁竞争
       else
       {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -411,24 +427,34 @@ namespace
 
       {
         // lock the sim mutex
+        // 用 std::unique_lock 加锁 sim.mtx，这是一个递归互斥量，保护仿真状态的线程安全
         const std::unique_lock<std::recursive_mutex> lock(sim.mtx);
 
         // run only if model is present
+        // 这里是最核心的了，模型的运行
         if (m)
         {
           // running
+          // 如果仿真处于“运行”状态
           if (sim.run)
           {
+            // 标志，记录在本轮循环中是否至少执行了一次 mj_step
             bool stepped = false;
 
             // record cpu time at start of iteration
+            // 记录本次循环开始时的 CPU 时间点，也就是现在的时间
             const auto startCPU = mj::Simulate::Clock::now();
 
             // elapsed CPU and simulation time since last sync
+            // 这里相当于syncCPU初始化到这里的时间经过了多少
             const auto elapsedCPU = startCPU - syncCPU;
+            // d->time记录的是从本次仿真开始到现在，物理世界已经前进的总秒数，数据类型为 mjtNum，通常是 double
+            // 是从调用 mj_makeData(m) 创建 dnew 后，dnew->time即d->time被初始化为 0.0
+            // 所以理想情况下elapsedCPU是等于elapsedSim的
             double elapsedSim = d->time - syncSim;
 
             // inject noise
+            // 如果 ctrl_noise_std > 0，则给控制信号注入 Ornstein–Uhlenbeck 噪声
             if (sim.ctrl_noise_std)
             {
               // convert rate and scale to discrete time (Ornstein–Uhlenbeck)
@@ -446,17 +472,23 @@ namespace
             }
 
             // requested slow-down factor
+            // 这个slowdown由用户设置的仿真速度比例计算得到，如果slowdown是100，则我们要求真实时间过1s，那么机器人施加的力也要1s
+            // 如果slowdown是50则我们要求真实时间过2s，机器人施加的力应为1s
             double slowdown = 100 / sim.percentRealTime[sim.real_time_index];
 
             // misalignment condition: distance from target sim time is bigger than syncmisalign
+            // 这里elpasedCPU/slowdown就是仿真理应施加的力的时间，-elapsedSim，我们要求这个时间如果超过某个阈值那么misaligned为True
+            // 那么后续我们就会去重新同步时间
             bool misaligned =
                 mju_abs(Seconds(elapsedCPU).count() / slowdown - elapsedSim) > syncMisalign;
 
             // out-of-sync (for any reason): reset sync times, step
+            // 失同步条件还包括：仿真时间为负、CPU 时间为负、syncCPU 未初始化（时间点为 0）、或用户修改了仿真速度
             if (elapsedSim < 0 || elapsedCPU.count() < 0 || syncCPU.time_since_epoch().count() == 0 ||
                 misaligned || sim.speed_changed)
             {
               // re-sync
+              // 失同步时重新同步：将 syncCPU 设为当前 CPU 时间，syncSim 设为当前仿真时间，重置速度变更标志
               syncCPU = startCPU;
               syncSim = d->time;
               sim.speed_changed = false;
@@ -468,6 +500,7 @@ namespace
 
             // in-sync: step until ahead of cpu
             else
+            // 同步良好时，尽力让仿真时间追上实际时间
             {
               bool measured = false;
               mjtNum prevSim = d->time;
@@ -475,10 +508,12 @@ namespace
               double refreshTime = simRefreshFraction / sim.refresh_rate;
 
               // step while sim lags behind cpu and within refreshTime
+              // 仿真时间syncSim落后挂钟时间就不停mj_step追
               while (Seconds((d->time - syncSim) * slowdown) < mj::Simulate::Clock::now() - syncCPU &&
                      mj::Simulate::Clock::now() - startCPU < Seconds(refreshTime))
               {
                 // measure slowdown before first step
+                // 首次进入且已有仿真时间流逝时，测量实际的减速比，存储到 sim.measured_slowdown，可能用于 UI 显示
                 if (!measured && elapsedSim)
                 {
                   sim.measured_slowdown =
@@ -487,6 +522,8 @@ namespace
                 }
 
                 // elastic band on base link
+                // 如果启用了弹性带（一种外部力生成器，可能用于路径跟踪），将物体当前位置和速度传入弹性带算法
+                // 它将计算反馈力并写入 d->xfrc_applied 指定链接的起始分量
                 if (param::config.enable_elastic_band == 1)
                 {
                   if (elastic_band.enable_)
@@ -503,6 +540,9 @@ namespace
                 }
 
                 // call mj_step
+                //mj_step是根据d->ctrl里读取力矩并施加持续timestep时间的力矩，并持续跑动力学积分算出新的d->dpos和d->qvel
+                // 每执行一次mj_step(m, d)函数，d->time 就增加 m->opt.timestep，而timestep是在xml中设置的，往往是0.001s去保证1000hz
+                // 不用在意动力学积分的速度，在i9的CPU上通常可以达到us级别的，对于ms级别也是可以忽略不计的速度。
                 mj_step(m, d);
                 stepped = true;
 
